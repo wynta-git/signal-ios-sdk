@@ -30,6 +30,11 @@ internal struct InboxNotification {
     let cta: [NotificationCta]?
     // Any value other than "never" shows the close button (default "always").
     let close_button_visibility: String?
+    // Force-update gate: when true, InAppPopupWindow renders no close button and a CTA tap
+    // never dismisses the popup (it still fires its action every time — visiting the store
+    // isn't the same as having actually updated). Defaults to false for every existing
+    // notification that predates this field.
+    let blocking: Bool
     let expires_at: String?
     // "on_session_start" | "on_screen_load" | "on_custom_event"
     let trigger_type: String?

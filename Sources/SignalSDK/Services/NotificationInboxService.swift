@@ -130,6 +130,7 @@ internal final class NotificationInboxService {
             },
             cta: ctaArray?.map(parseNotificationCta),
             close_button_visibility: json["close_button_visibility"] as? String,
+            blocking: json["blocking"] as? Bool ?? false,
             expires_at: json["expires_at"] as? String,
             trigger_type: json["trigger_type"] as? String,
             target_screens: json["target_screens"] as? [String],

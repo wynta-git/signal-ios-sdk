@@ -35,6 +35,7 @@ internal final class InAppPopupWindow: NSObject {
     func present(notification: InboxNotification, interactionHandler: @escaping InAppInteractionHandler) {
         resolver = InteractionResolver(
             notificationId: notification.notification_id,
+            blocking: notification.blocking,
             onResolved: interactionHandler,
             openUrl: { [weak self] urlString in self?.openWebView(urlString) },
             dismiss: { [weak self] in self?.dismiss() }
@@ -226,7 +227,7 @@ internal final class InAppPopupWindow: NSObject {
     }
 
     private func showsCloseButton(_ notification: InboxNotification) -> Bool {
-        notification.close_button_visibility != "never"
+        notification.close_button_visibility != "never" && !notification.blocking
     }
 
     @objc private func handleClosePress() {
@@ -446,13 +447,15 @@ internal final class InAppPopupWindow: NSObject {
 // interaction is ever reported, whichever element the user happened to tap.
 private final class InteractionResolver {
     private let notificationId: String
+    private let blocking: Bool
     private let onResolved: InAppInteractionHandler
     private let openUrl: (String) -> Void
     private let dismissWindow: () -> Void
     private var resolved = false
 
-    init(notificationId: String, onResolved: @escaping InAppInteractionHandler, openUrl: @escaping (String) -> Void, dismiss: @escaping () -> Void) {
+    init(notificationId: String, blocking: Bool, onResolved: @escaping InAppInteractionHandler, openUrl: @escaping (String) -> Void, dismiss: @escaping () -> Void) {
         self.notificationId = notificationId
+        self.blocking = blocking
         self.onResolved = onResolved
         self.openUrl = openUrl
         self.dismissWindow = dismiss
@@ -463,19 +466,20 @@ private final class InteractionResolver {
     }
 
     func click(_ cta: NotificationCta) {
+        // Runs on every tap, even after the first resolution — a blocking (force-update) popup
+        // never dismisses, so the CTA (e.g. "Update now") must keep opening the store every
+        // time it's tapped. Visiting the store isn't the same as having updated.
+        if cta.action == "external_url", let value = cta.value, !value.isEmpty {
+            openUrl(value)
+        }
         guard !resolved else { return }
         resolved = true
         Logger.log("InAppPopupWindow: clicked \(notificationId) (action=\(cta.action))")
 
-        // Present the web view (and let it retain itself) BEFORE reporting "clicked" — that
-        // call can clear whatever retains this popup, same ordering reasoning as before.
-        if cta.action == "external_url", let value = cta.value, !value.isEmpty {
-            openUrl(value)
-        }
         onResolved("clicked", cta.label, cta.action, cta.value)
         // "deep_link" is handed to the host app's InAppActionHandler by SignalSDK.swift's
         // onInAppInteraction — nothing further to do here.
-        dismissWindow()
+        if !blocking { dismissWindow() }
     }
 
     func dismissByUser() {
