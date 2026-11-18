@@ -298,6 +298,20 @@ public final class SignalSDK {
     /// Subsequent calls (e.g. login, APNs token refresh) only call the identify API.
     ///
     /// - Parameter completion: Optional result callback, invoked on the main thread.
+    /// ISO 3166-1 alpha-2 region from the phone's region setting, e.g. "IN". Nil when there is
+    /// none or it isn't two letters (e.g. the numeric "419" for Latin America).
+    private static func deviceRegionCountry() -> String? {
+        let code: String?
+        if #available(iOS 16, *) {
+            code = Locale.current.region?.identifier
+        } else {
+            code = Locale.current.regionCode
+        }
+        guard let c = code?.uppercased(), c.count == 2,
+              c.unicodeScalars.allSatisfy({ ("A"..."Z").contains($0) }) else { return nil }
+        return c
+    }
+
     public func setIdentity(_ payload: IdentityPayload, completion: ((SDKResponse) -> Void)? = nil) {
         let current = getState()
         guard current.initialized else {
@@ -348,6 +362,16 @@ public final class SignalSDK {
         }
         if traitsMap["device_platform"] == nil && !unset.contains("device_platform") {
             traitsMap["device_platform"] = "IOS"
+        }
+        //  - country: ISO alpha-2 from the phone's region setting (Settings → General → Language
+        //    & Region), for country-based scheduling. That's the region picked in Settings, not
+        //    where the user actually is. Left out when there's no region. An app-passed value wins.
+        if traitsMap["country"] != nil {
+            if traitsMap["country_source"] == nil { traitsMap["country_source"] = "app" }
+        } else if !unset.contains("country") && !unset.contains("country_source"),
+                  let country = Self.deviceRegionCountry() {
+            traitsMap["country"] = country
+            traitsMap["country_source"] = "device_locale"
         }
 
         // Persist APNs token so it survives app restarts
