@@ -2,6 +2,14 @@
 
 All notable changes to the Signal iOS SDK are documented here.
 
+## 1.8.6
+
+- `setIdentity` now also sends `country` automatically: the ISO 3166-1 alpha-2 region from the
+  phone's region setting (Settings → General → Language & Region), e.g. `IN`, with
+  `country_source: "device_locale"`. Left out when there's no region. This is the region picked
+  in Settings, not where the user actually is. An app-passed `country` still wins and is sent
+  with `country_source: "app"`.
+
 ## 1.8.5
 
 - `setIdentity` now sends two traits automatically: `timezone` (the device's IANA name, e.g.
