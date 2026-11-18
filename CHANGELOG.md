@@ -2,6 +2,18 @@
 
 All notable changes to the Signal iOS SDK are documented here.
 
+## 1.8.5
+
+- `setIdentity` now sends two traits automatically: `timezone` (the device's IANA name, e.g.
+  `Asia/Kolkata`, for local-time delivery) and `device_platform` (`IOS`, for push/test
+  campaign target platforms). Pass your own value in `custom` to override, or list the key in
+  `unsetTraits` to leave it out. `country` is still not auto-detected — pass it in `PlayerTraits`.
+- Blocking (force-update) in-app popups: rendered with no close button, and a CTA tap keeps the
+  popup marked visible, since visiting the App Store isn't the same as having updated.
+- Fixed a custom event fired before the inbox finished loading (e.g. a host app's own
+  `lobby_loaded` right after login) being permanently missed. It is now buffered and rechecked
+  against each inbox refresh until it matches or 15s pass.
+
 ## 1.8.4
 
 - In-app browser (`external_url` CTA): web pages keep loading in the web view as before;
