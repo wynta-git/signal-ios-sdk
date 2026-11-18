@@ -338,6 +338,18 @@ public final class SignalSDK {
         traitsMap["app_platform"] = "ios"
         traitsMap["apk_installed_from_client"] = true
 
+        // CRM targeting traits, filled from the device unless the app passed its own value or
+        // is unsetting the key (the backend rejects a key in both traits and unset_traits).
+        //  - timezone: IANA name (e.g. Asia/Kolkata), never an offset — local-time delivery.
+        //  - device_platform: APK / IOS — push & test campaign target platforms.
+        let unset = Set(payload.unsetTraits ?? [])
+        if traitsMap["timezone"] == nil && !unset.contains("timezone") {
+            traitsMap["timezone"] = TimeZone.current.identifier
+        }
+        if traitsMap["device_platform"] == nil && !unset.contains("device_platform") {
+            traitsMap["device_platform"] = "IOS"
+        }
+
         // Persist APNs token so it survives app restarts
         if let token = fcmToken { Storage.shared.set(StorageKey.apnsToken, token) }
 
