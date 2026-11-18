@@ -423,6 +423,17 @@ func onLogout() {
 | `brandId` | `String?` | Brand/operator identifier |
 | `custom` | `[String: Any]` | Any additional key-value pairs |
 
+**`country` is not auto-detected — pass it from your player profile.** Country-based campaign scheduling only reaches players whose app sent it.
+
+**Added automatically on every `setIdentity`** (no code needed):
+
+| Trait | Value | Used for |
+|---|---|---|
+| `timezone` | Device IANA name, e.g. `Asia/Kolkata` (`TimeZone.current.identifier`) | Local-time campaign delivery |
+| `device_platform` | `IOS` | Push / test campaign target platforms |
+
+To override either, put the key in `custom`; to remove it, list it in `unsetTraits` (the SDK then doesn't send it).
+
 ---
 
 ### `SignalSDK.shared.clearIdentity()`

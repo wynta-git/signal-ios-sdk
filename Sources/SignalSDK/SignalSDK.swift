@@ -67,11 +67,37 @@ public final class SignalSDK {
 
     // Strong reference to the currently-shown in-app popup — nothing else retains it.
     private var currentPopup: InAppPopupWindow?
+    // Set in displayNotification() for whichever notification is currently shown — read by
+    // onInAppInteraction() on "clicked" to decide whether a blocking (force-update) popup's
+    // isInAppPopupVisible/currentPopup guards should stay set even after the CTA tap is reported.
+    private var currentNotificationBlocking = false
 
     // Registered by the host app to receive in-app message CTA taps whose action is
     // "deep_link" — see InAppActionHandler's doc comment for why this is a direct callback
     // rather than a userInfo-based hand-off like push's notification_tap_action_1.
     private var inAppActionListener: InAppActionHandler?
+
+    // A custom event that missed its first on_custom_event check (sendEvent, below) gets
+    // rechecked every time notificationCache next refreshes (replayPendingCustomEvents, called
+    // from checkInbox), until it matches or this TTL elapses — mirrors the identical race/fix
+    // in reactnativesignalsdk's thunks.ts and the Android SDK's SignalSDK.kt. A miss at the
+    // moment sendEvent() runs doesn't mean no campaign targets it — a host app's own event
+    // (e.g. a "lobby_loaded"-style first-screen-loaded event) commonly resolves its own data
+    // fetch and calls sendEvent faster than this SDK's setIdentity -> checkInbox -> fetchInbox
+    // round trip populates notificationCache. Worse, setIdentity's own flow genuinely refreshes
+    // the cache TWICE in quick succession for a fresh login (the anonymous pre-login identity's
+    // always-empty inbox, then the real identity's real one) — a "retry exactly once" design
+    // would consume (and lose) the buffered event against the first, empty refresh, before the
+    // real data it actually needed ever arrived. Only a TTL expiry or a successful match ever
+    // removes an entry.
+    private struct PendingCustomEvent {
+        let eventName: String
+        let firedAt: Date
+    }
+    private let pendingCustomEventTTL: TimeInterval = 15
+    // Guarded by `lock` (the same lock `state` uses) — sendEvent() can be called from any
+    // thread the host app chooses, not just whatever queue fetchInbox's completion lands on.
+    private var pendingCustomEvents: [PendingCustomEvent] = []
 
     private static let isoFormatter: DateFormatter = {
         let f = DateFormatter()
@@ -312,6 +338,18 @@ public final class SignalSDK {
         traitsMap["app_platform"] = "ios"
         traitsMap["apk_installed_from_client"] = true
 
+        // CRM targeting traits, filled from the device unless the app passed its own value or
+        // is unsetting the key (the backend rejects a key in both traits and unset_traits).
+        //  - timezone: IANA name (e.g. Asia/Kolkata), never an offset — local-time delivery.
+        //  - device_platform: APK / IOS — push & test campaign target platforms.
+        let unset = Set(payload.unsetTraits ?? [])
+        if traitsMap["timezone"] == nil && !unset.contains("timezone") {
+            traitsMap["timezone"] = TimeZone.current.identifier
+        }
+        if traitsMap["device_platform"] == nil && !unset.contains("device_platform") {
+            traitsMap["device_platform"] = "IOS"
+        }
+
         // Persist APNs token so it survives app restarts
         if let token = fcmToken { Storage.shared.set(StorageKey.apnsToken, token) }
 
@@ -391,15 +429,11 @@ public final class SignalSDK {
         precondition(!eventName.isEmpty, "eventName must not be empty")
 
         // on_custom_event evaluation — purely local, no network dependency, so it runs
-        // regardless of whether the /events/track call below succeeds.
-        if !current.isInAppPopupVisible {
-            if let notification = TriggerEngine.findEligibleNotification(
-                notifications: current.notificationCache,
-                event: .customEvent(eventName: eventName),
-                handledIds: current.handledInAppNotificationIds
-            ) {
-                displayNotification(notification)
-            }
+        // regardless of whether the /events/track call below succeeds. A miss here is buffered
+        // (see PendingCustomEvent's doc comment above) rather than dropped, since it may just
+        // mean notificationCache hasn't been populated yet.
+        if !tryMatchCustomEvent(eventName) {
+            bufferPendingCustomEvent(eventName)
         }
 
         guard let event = eventService?.buildEvent(eventName: eventName, properties: properties, userId: userId) else { return }
@@ -534,6 +568,11 @@ public final class SignalSDK {
             Logger.log("checkInbox → \(inbox.notifications.count) notification(s)")
             self.updateState { s in var s = s; s.notificationCache = inbox.notifications; return s }
 
+            // Give any custom event that fired (and missed) before this cache was ready one
+            // retroactive chance now that it's current. See PendingCustomEvent's doc comment
+            // above for the full race this closes.
+            self.replayPendingCustomEvents()
+
             let latest = self.getState()
             guard !latest.isInAppPopupVisible else { return } // don't stack a popup on top of one already shown
 
@@ -545,6 +584,58 @@ public final class SignalSDK {
                 self.displayNotification(notification)
             }
         }
+    }
+
+    // Checks notificationCache for an on_custom_event campaign matching eventName and, if
+    // found, requests the native in-app popup. Returns whether it matched — used by sendEvent()
+    // to decide whether to buffer a miss, and by replayPendingCustomEvents() to recheck a
+    // buffered miss without re-buffering a second miss itself.
+    private func tryMatchCustomEvent(_ eventName: String) -> Bool {
+        let current = getState()
+        guard !current.isInAppPopupVisible else { return false } // don't stack a popup on top of one already shown
+        guard let notification = TriggerEngine.findEligibleNotification(
+            notifications: current.notificationCache,
+            event: .customEvent(eventName: eventName),
+            handledIds: current.handledInAppNotificationIds
+        ) else { return false }
+        displayNotification(notification)
+        return true
+    }
+
+    private func bufferPendingCustomEvent(_ eventName: String) {
+        lock.lock()
+        pendingCustomEvents.removeAll { $0.eventName == eventName }
+        pendingCustomEvents.append(PendingCustomEvent(eventName: eventName, firedAt: Date()))
+        lock.unlock()
+    }
+
+    // Called right after notificationCache is refreshed (checkInbox) — rechecks every buffered
+    // event against the now-current cache, oldest-first. A hit consumes the entry and displays
+    // the popup, same as a normal first-time match. A miss keeps the entry buffered (within
+    // TTL) rather than discarding it — see PendingCustomEvent's own doc comment for why a
+    // single retry isn't enough for this SDK's own login flow.
+    private func replayPendingCustomEvents() {
+        lock.lock()
+        let toProcess = pendingCustomEvents
+        pendingCustomEvents = []
+        lock.unlock()
+
+        guard !toProcess.isEmpty else { return }
+
+        let now = Date()
+        var stillPending: [PendingCustomEvent] = []
+        for pending in toProcess {
+            guard now.timeIntervalSince(pending.firedAt) <= pendingCustomEventTTL else { continue } // expired — drop it
+            let matched = tryMatchCustomEvent(pending.eventName)
+            Logger.log("replaying buffered custom event '\(pending.eventName)' — match=\(matched)")
+            if !matched { stillPending.append(pending) }
+        }
+        guard !stillPending.isEmpty else { return }
+        lock.lock()
+        // Merge back rather than overwrite — a new miss could have been buffered by a
+        // concurrent sendEvent() call while this loop was running.
+        pendingCustomEvents.append(contentsOf: stillPending)
+        lock.unlock()
     }
 
     // Shared by the session-start path (checkInbox) and the screen-load/custom-event paths
@@ -565,6 +656,7 @@ public final class SignalSDK {
 
         Logger.log("displayNotification: showing \(notification.notification_id)")
 
+        currentNotificationBlocking = notification.blocking
         let popup = InAppPopupWindow()
         currentPopup = popup
         popup.present(notification: notification) { [weak self] interactionType, ctaLabel, ctaAction, ctaValue in
@@ -604,6 +696,12 @@ public final class SignalSDK {
                 properties: ["notification_id": notificationId, "campaign_id": campaignId],
                 userId: userId
             )
+            // A blocking (force-update) popup is never marked read just for having been shown —
+            // the user hasn't done anything yet, and since it can't be dismissed, marking it
+            // read here would make it vanish from the inbox (unread_only=true) on the very next
+            // fetch despite the user never having actually updated. It only stops being eligible
+            // once the backend's own campaign targeting excludes the now-updated version.
+            guard !currentNotificationBlocking else { return }
             notificationInboxService?.markNotificationsRead(
                 [notificationId], userId: userId, clientId: clientId, clientSecret: clientSecret, baseUrl: current.baseUrl
             ) { error in
@@ -618,8 +716,14 @@ public final class SignalSDK {
             if ctaAction == "deep_link" {
                 inAppActionListener?(ctaAction!, ctaValue, ctaLabel, notificationId, campaignId)
             }
-            updateState { s in var s = s; s.isInAppPopupVisible = false; return s }
-            currentPopup = nil
+            // A blocking (force-update) popup's "clicked" report doesn't mean the window went
+            // away — InAppPopupWindow skips its own dismiss in that case — so isInAppPopupVisible
+            // and currentPopup must stay set too, or displayNotification's "already showing"
+            // guard would stop protecting against a second popup stacking on top of this one.
+            if !currentNotificationBlocking {
+                updateState { s in var s = s; s.isInAppPopupVisible = false; return s }
+                currentPopup = nil
+            }
         case "dismissed":
             trackDirectEvent(
                 "in_app_notification_dismissed",
