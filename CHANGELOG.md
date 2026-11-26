@@ -2,6 +2,15 @@
 
 All notable changes to the Signal iOS SDK are documented here.
 
+## 1.8.7
+
+- New `linkTelegram(completion:)`: links the logged-in player's account to the brand's Telegram
+  bot. Requests a one-time link for the current identity (same user ID as `setIdentity`, same
+  credentials) and opens it straight away — in Telegram, or Safari if it isn't installed. The
+  player presses Start and the backend links the account. Returns a `TelegramLinkResult`
+  (`success`, `url`, `botUsername`, `errorCode`, `error`); refuses with `anonymous_identity` /
+  `no_identity` before login. See INTEGRATION.md.
+
 ## 1.8.6
 
 - `setIdentity` now also sends `country` automatically: the ISO 3166-1 alpha-2 region from the
