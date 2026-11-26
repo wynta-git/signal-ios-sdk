@@ -441,6 +441,38 @@ Clears the active `userId`. Call on logout.
 
 ---
 
+### `SignalSDK.shared.linkTelegram(completion:)`
+
+Links the logged-in player's account to the brand's Telegram bot. Call it whenever the app wants — e.g. from a "Connect Telegram" button — **after login** (not with the anonymous identity).
+
+1. Requests a one-time link (`POST /events/telegram/link-token`) for the current identity — the same user ID sent with `setIdentity`, so the app doesn't pass it. Same base URL and credentials as identify/track; the brand comes from the credentials.
+2. Opens the returned `https://t.me/<bot>?start=<token>` link straight away — in the Telegram app, or the browser if Telegram isn't installed. The link is valid for 1 hour.
+3. The player presses **Start** in Telegram. The backend links the account and the bot replies "You're connected!". Nothing else is needed from the app.
+
+```swift
+SignalSDK.shared.linkTelegram { result in
+    if !result.success {
+        print("Telegram link failed: \(result.errorCode ?? "") – \(result.error ?? "")")
+    }
+}
+```
+
+The completion runs on the main thread with a `TelegramLinkResult` (`success`, `url`, `botUsername`, `errorCode`, `error`):
+
+| `errorCode` | Meaning |
+|---|---|
+| `not_initialized` | `initSDK` hasn't been called |
+| `no_identity` | No user set — call `setIdentity` first |
+| `anonymous_identity` | Current identity is the anonymous one — call after login |
+| `telegram_not_configured` | This brand has no Telegram bot set up (HTTP 409) |
+| `user_not_found` | This user was never identified on the backend (HTTP 404) |
+| `rate_limited` | Too many requests — try again shortly (HTTP 429) |
+| `http_error` | Any other HTTP error |
+| `network_error` | The request couldn't be made |
+| `open_failed` | The link was issued but no app could open it |
+
+---
+
 ### `SignalSDK.shared.sendEvent(_:properties:completion:)`
 
 | Parameter | Type | Required | Description |
