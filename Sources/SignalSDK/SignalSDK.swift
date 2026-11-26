@@ -59,6 +59,7 @@ public final class SignalSDK {
 
     private var eventService:    EventService?
     private var identityService: IdentityService?
+    private let telegramService = TelegramService()
     private var lifecycleService: LifecycleService?
     private var notificationInboxService: NotificationInboxService?
 
@@ -425,6 +426,55 @@ public final class SignalSDK {
     public func clearIdentity() {
         updateState { s in var s = s; s.userId = nil; return s }
         Logger.log("Identity cleared")
+    }
+
+    // ── Telegram ──────────────────────────────────────────────────────────────
+
+    /// Link the logged-in player's account to the brand's Telegram bot.
+    ///
+    /// Requests a one-time link for the current identity (the user ID set with `setIdentity(_:)`)
+    /// and opens it straight away — in the Telegram app, or the browser if Telegram isn't
+    /// installed. The player presses Start in Telegram; the backend links the account and the bot
+    /// replies "You're connected!". Nothing else is needed from the app.
+    ///
+    /// Call it after login (not with the anonymous identity), e.g. from a "Connect Telegram" button.
+    ///
+    /// - Parameter completion: Optional result callback, invoked on the main thread. See
+    ///   `TelegramLinkResult` for the error codes.
+    public func linkTelegram(completion: ((TelegramLinkResult) -> Void)? = nil) {
+        let current = getState()
+        let finish: (TelegramLinkResult) -> Void = { result in
+            DispatchQueue.main.async { completion?(result) }
+        }
+        guard current.initialized, let clientId = current.clientId, let clientSecret = current.clientSecret else {
+            finish(TelegramLinkResult(success: false, errorCode: "not_initialized", error: "SDK not initialized. Call initSDK() first.")); return
+        }
+        guard let userId = current.userId, !userId.isEmpty else {
+            finish(TelegramLinkResult(success: false, errorCode: "no_identity", error: "No identity set. Call setIdentity() with the logged-in user first.")); return
+        }
+        // The backend ignores identify for "anon…" ids, so they can never be linked.
+        guard !userId.hasPrefix("anon") else {
+            finish(TelegramLinkResult(success: false, errorCode: "anonymous_identity", error: "Current identity is anonymous. Call linkTelegram() after login.")); return
+        }
+
+        telegramService.requestLinkToken(userId: userId, clientId: clientId, clientSecret: clientSecret, baseUrl: current.baseUrl) { result in
+            guard result.success, let link = result.url, let url = URL(string: link) else {
+                finish(result); return
+            }
+            // Hand the t.me link to iOS: the Telegram app if installed, otherwise Safari.
+            DispatchQueue.main.async {
+                UIApplication.shared.open(url, options: [:]) { opened in
+                    if opened {
+                        Logger.log("linkTelegram: opened link for @\(result.botUsername ?? "")")
+                        completion?(result)
+                    } else {
+                        Logger.error("linkTelegram: iOS couldn't open \(link)")
+                        completion?(TelegramLinkResult(success: false, url: link, botUsername: result.botUsername,
+                                                       errorCode: "open_failed", error: "iOS couldn't open the Telegram link"))
+                    }
+                }
+            }
+        }
     }
 
     // ── Events ────────────────────────────────────────────────────────────────
