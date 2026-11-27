@@ -15,6 +15,9 @@ import UserNotificationsUI
 ///     optional rich image above the text (no image beside the text).
 ///   - `hero_banner`: the image fills the card edge-to-edge at its own aspect ratio (no fixed
 ///     height, so it isn't cropped), with title/body overlaid in white directly at the bottom.
+///   - `avatar` (placeholder id, see `PushNotificationPayload.templateAvatar`): a circular
+///     avatar (image_url) on the left with the host app's icon badged on its corner, title/body
+///     beside it. Falls back to `standard` when the avatar image is missing.
 /// The collapsed banner is always OS-standard regardless of what's drawn here — only the
 /// expanded/long-press view uses this UI, a platform constraint, not a bug.
 open class PushNotificationContentViewController: UIViewController, UNNotificationContentExtension {
@@ -33,17 +36,23 @@ open class PushNotificationContentViewController: UIViewController, UNNotificati
     private static let richImageInset: CGFloat = 12
     private static let richImageCornerRadius: CGFloat = 8
     private static let maxRichImageHeight: CGFloat = 160
+    // Avatar template: same sizes as the Android layout (48 avatar, 20 badge).
+    private static let avatarSize: CGFloat = 48
+    private static let avatarBadgeSize: CGFloat = 20
 
     private let imageView = UIImageView()
     private let richImageView = UIImageView()
     private let titleLabel = UILabel()
     private let bodyLabel = UILabel()
+    private let avatarView = UIImageView()
+    private let avatarBadgeView = UIImageView()
 
     private var imageHeightConstraint: NSLayoutConstraint!
     private var richImageTopConstraint: NSLayoutConstraint!
     private var richImageHeightConstraint: NSLayoutConstraint!
     private var textStackNormalConstraints: [NSLayoutConstraint] = []
     private var textStackOverlayConstraints: [NSLayoutConstraint] = []
+    private var textStackAvatarConstraints: [NSLayoutConstraint] = []
 
     override open func viewDidLoad() {
         super.viewDidLoad()
@@ -71,7 +80,12 @@ open class PushNotificationContentViewController: UIViewController, UNNotificati
         imageHeightConstraint.constant = 0
         titleLabel.textColor = .label
         bodyLabel.textColor = .secondaryLabel
-        NSLayoutConstraint.deactivate(textStackOverlayConstraints)
+        titleLabel.numberOfLines = 2
+        bodyLabel.numberOfLines = 4
+        avatarView.image = nil
+        avatarView.isHidden = true
+        avatarBadgeView.isHidden = true
+        NSLayoutConstraint.deactivate(textStackOverlayConstraints + textStackAvatarConstraints)
         NSLayoutConstraint.activate(textStackNormalConstraints)
 
         switch template {
@@ -106,6 +120,21 @@ open class PushNotificationContentViewController: UIViewController, UNNotificati
             bodyLabel.textColor = UIColor.white.withAlphaComponent(0.9)
             NSLayoutConstraint.deactivate(textStackNormalConstraints)
             NSLayoutConstraint.activate(textStackOverlayConstraints)
+
+        case PushNotificationPayload.templateAvatar:
+            guard let image = attachedImage(in: notification, identifier: "avatar_image") else {
+                break // silent fallback to plain layout, same as hero_banner
+            }
+            avatarView.image = image
+            avatarView.isHidden = false
+            if let icon = Self.hostAppIcon {
+                avatarBadgeView.image = icon
+                avatarBadgeView.isHidden = false
+            }
+            titleLabel.numberOfLines = 1
+            bodyLabel.numberOfLines = 2
+            NSLayoutConstraint.deactivate(textStackNormalConstraints)
+            NSLayoutConstraint.activate(textStackAvatarConstraints)
 
         default:
             showRichImage(in: notification) // "standard" — title/body, plus the rich image if any
@@ -154,6 +183,20 @@ open class PushNotificationContentViewController: UIViewController, UNNotificati
         bodyLabel.font = .systemFont(ofSize: 13)
         bodyLabel.numberOfLines = 4
 
+        avatarView.translatesAutoresizingMaskIntoConstraints = false
+        avatarView.contentMode = .scaleAspectFill
+        avatarView.clipsToBounds = true
+        avatarView.layer.cornerRadius = Self.avatarSize / 2
+        avatarView.isHidden = true
+
+        avatarBadgeView.translatesAutoresizingMaskIntoConstraints = false
+        avatarBadgeView.contentMode = .scaleAspectFill
+        avatarBadgeView.clipsToBounds = true
+        avatarBadgeView.layer.cornerRadius = Self.avatarBadgeSize / 2
+        avatarBadgeView.layer.borderWidth = 1.5
+        avatarBadgeView.layer.borderColor = UIColor.white.cgColor
+        avatarBadgeView.isHidden = true
+
         let textStack = UIStackView(arrangedSubviews: [titleLabel, bodyLabel])
         textStack.axis = .vertical
         textStack.spacing = 4
@@ -162,6 +205,8 @@ open class PushNotificationContentViewController: UIViewController, UNNotificati
         view.addSubview(imageView)
         view.addSubview(richImageView)
         view.addSubview(textStack)
+        view.addSubview(avatarView)
+        view.addSubview(avatarBadgeView)
 
         imageHeightConstraint = imageView.heightAnchor.constraint(equalToConstant: 0)
         // Both 0 while there's no rich image, so the text sits exactly where it did before.
@@ -179,13 +224,22 @@ open class PushNotificationContentViewController: UIViewController, UNNotificati
             richImageView.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -Self.richImageInset),
             richImageHeightConstraint,
 
-            textStack.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 16),
-            textStack.bottomAnchor.constraint(equalTo: view.bottomAnchor, constant: -12)
+            avatarView.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 16),
+            avatarView.topAnchor.constraint(equalTo: view.topAnchor, constant: 12),
+            avatarView.widthAnchor.constraint(equalToConstant: Self.avatarSize),
+            avatarView.heightAnchor.constraint(equalToConstant: Self.avatarSize),
+
+            avatarBadgeView.trailingAnchor.constraint(equalTo: avatarView.trailingAnchor, constant: 2),
+            avatarBadgeView.bottomAnchor.constraint(equalTo: avatarView.bottomAnchor, constant: 2),
+            avatarBadgeView.widthAnchor.constraint(equalToConstant: Self.avatarBadgeSize),
+            avatarBadgeView.heightAnchor.constraint(equalToConstant: Self.avatarBadgeSize)
         ])
 
         // "standard"/"branded" — text sits in normal document flow below the rich image
         // (zero-height when there isn't one).
         textStackNormalConstraints = [
+            textStack.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 16),
+            textStack.bottomAnchor.constraint(equalTo: view.bottomAnchor, constant: -12),
             textStack.topAnchor.constraint(equalTo: richImageView.bottomAnchor, constant: 12),
             textStack.trailingAnchor.constraint(lessThanOrEqualTo: view.trailingAnchor, constant: -16)
         ]
@@ -195,13 +249,44 @@ open class PushNotificationContentViewController: UIViewController, UNNotificati
         // card's height, so the card was sized to the text alone and showed only a thin strip
         // of the banner (the image overflowed below and was clipped).
         textStackOverlayConstraints = [
+            textStack.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 16),
+            textStack.bottomAnchor.constraint(equalTo: view.bottomAnchor, constant: -12),
             view.bottomAnchor.constraint(equalTo: imageView.bottomAnchor),
             textStack.topAnchor.constraint(greaterThanOrEqualTo: imageView.topAnchor, constant: 12),
             textStack.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -16)
         ]
 
+        // "avatar" — text beside the avatar, vertically centered on it. The card is as tall as
+        // whichever is taller (avatar or text) plus padding; the centering gives way when the
+        // text is taller than the avatar.
+        let textCenterOnAvatar = textStack.centerYAnchor.constraint(equalTo: avatarView.centerYAnchor)
+        textCenterOnAvatar.priority = .defaultHigh
+        textStackAvatarConstraints = [
+            textStack.leadingAnchor.constraint(equalTo: avatarView.trailingAnchor, constant: 12),
+            textStack.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -16),
+            textStack.topAnchor.constraint(greaterThanOrEqualTo: view.topAnchor, constant: 12),
+            textCenterOnAvatar,
+            view.bottomAnchor.constraint(greaterThanOrEqualTo: avatarView.bottomAnchor, constant: 12),
+            view.bottomAnchor.constraint(greaterThanOrEqualTo: textStack.bottomAnchor, constant: 12)
+        ]
+
         NSLayoutConstraint.activate(textStackNormalConstraints)
     }
+
+    // The host app's icon for the avatar badge. iOS has no Android-style small notification icon,
+    // and this code runs inside the app's Content Extension, whose own bundle has no app icon —
+    // so this reads the containing app's bundle (<App>.app/PlugIns/<Ext>.appex → <App>.app) and
+    // loads its primary icon by name. Nil (badge hidden) if any step fails.
+    private static let hostAppIcon: UIImage? = {
+        let appBundleURL = Bundle.main.bundleURL.deletingLastPathComponent().deletingLastPathComponent()
+        guard let appBundle = Bundle(url: appBundleURL),
+              let icons = appBundle.infoDictionary?["CFBundleIcons"] as? [String: Any],
+              let primary = icons["CFBundlePrimaryIcon"] as? [String: Any],
+              let files = primary["CFBundleIconFiles"] as? [String],
+              let name = files.last
+        else { return nil }
+        return UIImage(named: name, in: appBundle, compatibleWith: nil)
+    }()
 
     // Standard/branded rich image, attached by PushNotificationExtensionHelper. Missing
     // attachment (no image, or the download failed) leaves the plain title/body layout.
