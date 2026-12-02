@@ -70,8 +70,8 @@ public final class PushNotificationExtensionHelper {
             switch payload.template {
             case "hero_banner": return ("hero_image", payload.imageUrl)
             case "standard", "branded": return ("rich_image", payload.richImageUrl)
-            // The avatar template's circular avatar is the payload's image_url.
-            case PushNotificationPayload.templateAvatar: return ("avatar_image", payload.richImageUrl)
+            // The avatar template's circular avatar: banner_url (imageUrl here), else image_url.
+            case PushNotificationPayload.templateAvatar: return ("avatar_image", payload.imageUrl ?? payload.richImageUrl)
             default: return ("", nil)
             }
         }()

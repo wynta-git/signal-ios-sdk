@@ -4,9 +4,8 @@ import Foundation
 // rendered templates. `template` selects which fields the NSE / Content Extension read —
 // see docs/push-templates.md for the full contract.
 internal struct PushNotificationPayload {
-    // "avatar" template: placeholder id until the backend settles on the final template name —
-    // rename it here (and in the Android SDKs) when it does. Uses the same fields as the other
-    // templates; its circular avatar is image_url (richImageUrl).
+    // "avatar" template — the value the backend sends in `template`. The avatar image comes
+    // in banner_url (imageUrl here), else image_url (richImageUrl).
     static let templateAvatar = "avatar"
 
     let template: String

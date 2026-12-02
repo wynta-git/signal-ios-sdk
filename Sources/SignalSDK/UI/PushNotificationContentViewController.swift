@@ -16,7 +16,7 @@ import UserNotificationsUI
 ///   - `hero_banner`: the image fills the card edge-to-edge at its own aspect ratio (no fixed
 ///     height, so it isn't cropped), with title/body overlaid in white directly at the bottom.
 ///   - `avatar` (placeholder id, see `PushNotificationPayload.templateAvatar`): a circular
-///     avatar (image_url) on the left with the host app's icon badged on its corner, title/body
+///     avatar (banner_url, else image_url) on the left with the host app's icon badged on its corner, title/body
 ///     beside it. Falls back to `standard` when the avatar image is missing.
 /// The collapsed banner is always OS-standard regardless of what's drawn here — only the
 /// expanded/long-press view uses this UI, a platform constraint, not a bug.
