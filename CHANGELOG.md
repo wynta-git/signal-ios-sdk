@@ -2,6 +2,11 @@
 
 All notable changes to the Signal iOS SDK are documented here.
 
+## 1.8.9
+
+- No functional changes — same code as 1.8.8, rebuilt and released from the main development
+  branch.
+
 ## 1.8.8
 
 - New `avatar` push template: a circular avatar on the left with the host app's icon badged on
