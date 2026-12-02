@@ -2,6 +2,15 @@
 
 All notable changes to the Signal iOS SDK are documented here.
 
+## 1.8.8
+
+- New `avatar` push template: a circular avatar on the left with the host app's icon badged on
+  its corner, and the title/body beside it — for alerts like "Riya is LIVE now". The avatar
+  image comes from `banner_url` (`image_url` is accepted as a fallback). Shown by the Content
+  Extension in the expanded notification; the collapsed banner shows the avatar as its
+  thumbnail. Falls back to the `standard` layout when the image is missing or fails to
+  download. Other templates are unchanged. See INTEGRATION.md §8.
+
 ## 1.8.7
 
 - New `linkTelegram(completion:)`: links the logged-in player's account to the brand's Telegram
