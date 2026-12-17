@@ -7,6 +7,15 @@ internal struct PushNotificationPayload {
     // "avatar" template — the value the backend sends in `template`. The avatar image comes
     // in banner_url (imageUrl here), else image_url (richImageUrl).
     static let templateAvatar = "avatar"
+    // "countdown" / "countdown_bar" — a live countdown to timer_end_at. "countdown_bar" is drawn
+    // as "countdown" for now (no progress bar yet), same as Android.
+    static let templateCountdown = "countdown"
+    static let templateCountdownBar = "countdown_bar"
+    // "photo_carousel" — 2–5 images from `slides`, advancing by themselves.
+    static let templatePhotoCarousel = "photo_carousel"
+    static let maxSlides = 5
+
+    var isCountdown: Bool { template == Self.templateCountdown || template == Self.templateCountdownBar }
 
     let template: String
     let title: String
@@ -31,6 +40,49 @@ internal struct PushNotificationPayload {
     let templateId: String?
     let actionId: String?
     let deepLink: String?
+    // "photo_carousel" only — image URLs from the JSON-encoded `slides` string (or a real
+    // array). Empty when missing or malformed; the views then fall back to standard.
+    let slides: [String]
+    // "countdown" / "countdown_bar" only. timer_end_at is epoch ms; timer_minutes is the fallback,
+    // counted from when the push arrived (see timerEndDate(receivedAt:)).
+    let timerEndAtMs: Double?
+    let timerMinutes: Double?
+    let timerColor: String?
+
+    /// When the countdown ends: timer_end_at, else `receivedAt` + timer_minutes. Nil when neither
+    /// is a usable number.
+    func timerEndDate(receivedAt: Date) -> Date? {
+        if let endAt = timerEndAtMs, endAt > 0 {
+            // A value that looks like seconds rather than milliseconds is scaled up.
+            return Date(timeIntervalSince1970: endAt < 1_000_000_000_000 ? endAt : endAt / 1000)
+        }
+        if let minutes = timerMinutes, minutes > 0 {
+            return receivedAt.addingTimeInterval(minutes * 60)
+        }
+        return nil
+    }
+
+    // Never throws: anything that isn't a list of http(s) strings is dropped.
+    static func parseSlides(_ raw: Any?) -> [String] {
+        var items: [Any] = []
+        if let array = raw as? [Any] {
+            items = array
+        } else if let string = raw as? String,
+                  let data = string.data(using: .utf8),
+                  let array = (try? JSONSerialization.jsonObject(with: data)) as? [Any] {
+            items = array
+        }
+        let urls = items.compactMap { ($0 as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { $0.lowercased().hasPrefix("https://") || $0.lowercased().hasPrefix("http://") }
+        return Array(urls.prefix(maxSlides))
+    }
+
+    // timer_end_at / timer_minutes arrive as strings in the FCM data, but accept numbers too.
+    private static func number(_ raw: Any?) -> Double? {
+        if let n = raw as? NSNumber { return n.doubleValue }
+        if let s = raw as? String { return Double(s.trimmingCharacters(in: .whitespacesAndNewlines)) }
+        return nil
+    }
 
     static func from(userInfo: [AnyHashable: Any]) -> PushNotificationPayload? {
         func string(_ key: String) -> String? {
@@ -45,7 +97,7 @@ internal struct PushNotificationPayload {
         return PushNotificationPayload(
             // Normalized so "Branded"/"HERO_BANNER"/etc. from the composer still match —
             // same case-sensitivity bug found and fixed on Android.
-            template: (string("template") ?? "standard").lowercased(),
+            template: (string("template") ?? "standard").trimmingCharacters(in: .whitespaces).lowercased(),
             title: title,
             body: body,
             // bg_color/banner_url are the current composer field names;
@@ -67,7 +119,11 @@ internal struct PushNotificationPayload {
             channel: string("channel"),
             templateId: string("template_id"),
             actionId: string("action_id"),
-            deepLink: string("deep_link")
+            deepLink: string("deep_link"),
+            slides: parseSlides(userInfo["slides"]),
+            timerEndAtMs: number(userInfo["timer_end_at"]),
+            timerMinutes: number(userInfo["timer_minutes"]),
+            timerColor: string("timer_color")
         )
     }
 }

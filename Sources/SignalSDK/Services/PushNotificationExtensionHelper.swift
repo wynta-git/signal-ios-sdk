@@ -62,6 +62,25 @@ public final class PushNotificationExtensionHelper {
             return
         }
 
+        // photo_carousel attaches every slide (in order) instead of one image.
+        if payload.template == PushNotificationPayload.templatePhotoCarousel {
+            attachSlides(payload.slides, to: bestAttemptContent, contentHandler: contentHandler)
+            return
+        }
+
+        // countdown: the collapsed banner is drawn by iOS and can't tick, so it gets the end time
+        // as a static subtitle ("Ends at 6:30 PM"); the expanded view shows the live timer. Left
+        // alone when the push already has a subtitle or the timer has no usable end time.
+        if payload.isCountdown,
+           bestAttemptContent.subtitle.isEmpty,
+           let endDate = payload.timerEndDate(receivedAt: Date()),
+           endDate > Date() {
+            let formatter = DateFormatter()
+            formatter.dateStyle = Calendar.current.isDateInToday(endDate) ? .none : .short
+            formatter.timeStyle = .short
+            bestAttemptContent.subtitle = "Ends at \(formatter.string(from: endDate))"
+        }
+
         // hero_banner's full-bleed image and the standard/branded rich image are the only
         // images the templates need — download whichever one this payload calls for here,
         // so the Content Extension can reuse the attachment instead of fetching it again.
@@ -70,6 +89,9 @@ public final class PushNotificationExtensionHelper {
             switch payload.template {
             case "hero_banner": return ("hero_image", payload.imageUrl)
             case "standard", "branded": return ("rich_image", payload.richImageUrl)
+            // countdown's optional image above the timer — same slot as the rich image.
+            case PushNotificationPayload.templateCountdown, PushNotificationPayload.templateCountdownBar:
+                return ("rich_image", payload.richImageUrl)
             // The avatar template's circular avatar: banner_url (imageUrl here), else image_url.
             case PushNotificationPayload.templateAvatar: return ("avatar_image", payload.imageUrl ?? payload.richImageUrl)
             default: return ("", nil)
@@ -109,5 +131,57 @@ public final class PushNotificationExtensionHelper {
             }
         }
         task.resume()
+    }
+
+    /// Downloads the carousel slides in parallel and attaches them in order as "slide_0"… —
+    /// the first one also becomes the collapsed banner's thumbnail. Failed slides are skipped;
+    /// the Content Extension falls back to standard when fewer than two arrive.
+    private static func attachSlides(
+        _ urls: [String],
+        to content: UNMutableNotificationContent,
+        contentHandler: @escaping (UNNotificationContent) -> Void
+    ) {
+        guard !urls.isEmpty else {
+            contentHandler(content)
+            return
+        }
+        let config = URLSessionConfiguration.ephemeral
+        config.timeoutIntervalForRequest = imageTimeout
+        let session = URLSession(configuration: config)
+        let group = DispatchGroup()
+        let lock = NSLock()
+        var files: [Int: URL] = [:]
+
+        for (index, string) in urls.enumerated() {
+            guard let url = URL(string: string) else { continue }
+            group.enter()
+            session.downloadTask(with: url) { location, response, error in
+                defer { group.leave() }
+                guard error == nil, let location else { return }
+                if let http = response as? HTTPURLResponse {
+                    guard http.statusCode == 200, http.expectedContentLength <= Int64(maxImageBytes) else { return }
+                }
+                let fileExtension = url.pathExtension.isEmpty ? "jpg" : url.pathExtension
+                let destination = FileManager.default.temporaryDirectory
+                    .appendingPathComponent(UUID().uuidString)
+                    .appendingPathExtension(fileExtension)
+                guard (try? FileManager.default.moveItem(at: location, to: destination)) != nil else { return }
+                lock.lock()
+                files[index] = destination
+                lock.unlock()
+            }.resume()
+        }
+
+        group.notify(queue: .global()) {
+            content.attachments = files.keys.sorted().compactMap { index in
+                do {
+                    return try UNNotificationAttachment(identifier: "slide_\(index)", url: files[index]!, options: nil)
+                } catch {
+                    Logger.error("PushNotificationExtensionHelper: slide attachment failed: \(error)")
+                    return nil
+                }
+            }
+            contentHandler(content)
+        }
     }
 }

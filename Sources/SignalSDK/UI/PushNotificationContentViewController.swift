@@ -18,6 +18,10 @@ import UserNotificationsUI
 ///   - `avatar` (placeholder id, see `PushNotificationPayload.templateAvatar`): a circular
 ///     avatar (banner_url, else image_url) on the left with the host app's icon badged on its corner, title/body
 ///     beside it. Falls back to `standard` when the avatar image is missing.
+///   - `countdown` / `countdown_bar`: title/body with a live timer (HH:MM:SS) counting down to
+///     timer_end_at, plus the optional rich image. `countdown_bar` has no bar yet.
+///   - `photo_carousel`: the slide images, advancing by themselves every few seconds with page
+///     dots, above title/body. Falls back to `standard` when fewer than two slides downloaded.
 /// The collapsed banner is always OS-standard regardless of what's drawn here — only the
 /// expanded/long-press view uses this UI, a platform constraint, not a bug.
 open class PushNotificationContentViewController: UIViewController, UNNotificationContentExtension {
@@ -39,6 +43,11 @@ open class PushNotificationContentViewController: UIViewController, UNNotificati
     // Avatar template: same sizes as the Android layout (48 avatar, 20 badge).
     private static let avatarSize: CGFloat = 48
     private static let avatarBadgeSize: CGFloat = 20
+    // Countdown: default timer color matches the CRM preview and the Android SDK.
+    private static let defaultTimerColor = UIColor(red: 0xE5 / 255, green: 0x39 / 255, blue: 0x35 / 255, alpha: 1)
+    // Carousel: slides are shown 2:1 (same as Android) and advance every 3 seconds.
+    private static let slideAspect: CGFloat = 0.5
+    private static let slideInterval: TimeInterval = 3
 
     private let imageView = UIImageView()
     private let richImageView = UIImageView()
@@ -46,6 +55,13 @@ open class PushNotificationContentViewController: UIViewController, UNNotificati
     private let bodyLabel = UILabel()
     private let avatarView = UIImageView()
     private let avatarBadgeView = UIImageView()
+    private let timerLabel = UILabel()
+    private let pageControl = UIPageControl()
+
+    private var countdownTimer: Timer?
+    private var carouselTimer: Timer?
+    private var slideImages: [UIImage] = []
+    private var slideIndex = 0
 
     private var imageHeightConstraint: NSLayoutConstraint!
     private var richImageTopConstraint: NSLayoutConstraint!
@@ -53,12 +69,21 @@ open class PushNotificationContentViewController: UIViewController, UNNotificati
     private var textStackNormalConstraints: [NSLayoutConstraint] = []
     private var textStackOverlayConstraints: [NSLayoutConstraint] = []
     private var textStackAvatarConstraints: [NSLayoutConstraint] = []
+    // Part of textStackNormalConstraints: text 12pt below the rich image.
+    private var textStackBelowImageConstraint: NSLayoutConstraint!
+    // "photo_carousel" only, in place of textStackBelowImageConstraint: text below the page dots.
+    private var textStackBelowDotsConstraint: NSLayoutConstraint!
 
     override open func viewDidLoad() {
         super.viewDidLoad()
         view.layer.cornerRadius = Self.cardCornerRadius
         view.clipsToBounds = true
         buildLayout()
+    }
+
+    deinit {
+        countdownTimer?.invalidate()
+        carouselTimer?.invalidate()
     }
 
     // MARK: - UNNotificationContentExtension
@@ -85,7 +110,14 @@ open class PushNotificationContentViewController: UIViewController, UNNotificati
         avatarView.image = nil
         avatarView.isHidden = true
         avatarBadgeView.isHidden = true
-        NSLayoutConstraint.deactivate(textStackOverlayConstraints + textStackAvatarConstraints)
+        countdownTimer?.invalidate()
+        countdownTimer = nil
+        carouselTimer?.invalidate()
+        carouselTimer = nil
+        timerLabel.isHidden = true
+        pageControl.isHidden = true
+        slideImages = []
+        NSLayoutConstraint.deactivate(textStackOverlayConstraints + textStackAvatarConstraints + [textStackBelowDotsConstraint])
         NSLayoutConstraint.activate(textStackNormalConstraints)
 
         switch template {
@@ -135,6 +167,25 @@ open class PushNotificationContentViewController: UIViewController, UNNotificati
             bodyLabel.numberOfLines = 2
             NSLayoutConstraint.deactivate(textStackNormalConstraints)
             NSLayoutConstraint.activate(textStackAvatarConstraints)
+
+        case PushNotificationPayload.templateCountdown, PushNotificationPayload.templateCountdownBar:
+            showRichImage(in: notification)
+            // No usable timer_end_at/timer_minutes: shown as plain standard (no timer).
+            if let payload, let endDate = payload.timerEndDate(receivedAt: notification.date) {
+                let color = payload.timerColor.flatMap { UIColor(hex: $0) } ?? Self.defaultTimerColor
+                startCountdown(to: endDate, color: color)
+            }
+
+        case PushNotificationPayload.templatePhotoCarousel:
+            let slides = notification.request.content.attachments
+                .filter { $0.identifier.hasPrefix("slide_") }
+                .compactMap { attachedImage(in: notification, identifier: $0.identifier) }
+                .filter { $0.size.width > 0 }
+            if slides.count >= 2 {
+                startCarousel(slides)
+            } else if let only = slides.first {
+                showImage(only, aspect: only.size.height / only.size.width) // one slide: shown like a rich image
+            }
 
         default:
             showRichImage(in: notification) // "standard" — title/body, plus the rich image if any
@@ -197,7 +248,19 @@ open class PushNotificationContentViewController: UIViewController, UNNotificati
         avatarBadgeView.layer.borderColor = UIColor.white.cgColor
         avatarBadgeView.isHidden = true
 
-        let textStack = UIStackView(arrangedSubviews: [titleLabel, bodyLabel])
+        timerLabel.font = .monospacedDigitSystemFont(ofSize: 20, weight: .bold)
+        timerLabel.textColor = Self.defaultTimerColor
+        timerLabel.isHidden = true
+
+        pageControl.translatesAutoresizingMaskIntoConstraints = false
+        pageControl.isUserInteractionEnabled = false
+        pageControl.hidesForSinglePage = true
+        // Text colour, like the CRM preview's dots (dark, or white in dark mode).
+        pageControl.pageIndicatorTintColor = UIColor.label.withAlphaComponent(0.3)
+        pageControl.currentPageIndicatorTintColor = .label
+        pageControl.isHidden = true
+
+        let textStack = UIStackView(arrangedSubviews: [titleLabel, bodyLabel, timerLabel])
         textStack.axis = .vertical
         textStack.spacing = 4
         textStack.translatesAutoresizingMaskIntoConstraints = false
@@ -207,6 +270,7 @@ open class PushNotificationContentViewController: UIViewController, UNNotificati
         view.addSubview(textStack)
         view.addSubview(avatarView)
         view.addSubview(avatarBadgeView)
+        view.addSubview(pageControl)
 
         imageHeightConstraint = imageView.heightAnchor.constraint(equalToConstant: 0)
         // Both 0 while there's no rich image, so the text sits exactly where it did before.
@@ -232,15 +296,22 @@ open class PushNotificationContentViewController: UIViewController, UNNotificati
             avatarBadgeView.trailingAnchor.constraint(equalTo: avatarView.trailingAnchor, constant: 2),
             avatarBadgeView.bottomAnchor.constraint(equalTo: avatarView.bottomAnchor, constant: 2),
             avatarBadgeView.widthAnchor.constraint(equalToConstant: Self.avatarBadgeSize),
-            avatarBadgeView.heightAnchor.constraint(equalToConstant: Self.avatarBadgeSize)
+            avatarBadgeView.heightAnchor.constraint(equalToConstant: Self.avatarBadgeSize),
+
+            // A row below the image, as in the CRM preview — not over it.
+            pageControl.centerXAnchor.constraint(equalTo: richImageView.centerXAnchor),
+            pageControl.topAnchor.constraint(equalTo: richImageView.bottomAnchor)
         ])
+
+        textStackBelowImageConstraint = textStack.topAnchor.constraint(equalTo: richImageView.bottomAnchor, constant: 12)
+        textStackBelowDotsConstraint = textStack.topAnchor.constraint(equalTo: pageControl.bottomAnchor)
 
         // "standard"/"branded" — text sits in normal document flow below the rich image
         // (zero-height when there isn't one).
         textStackNormalConstraints = [
             textStack.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 16),
             textStack.bottomAnchor.constraint(equalTo: view.bottomAnchor, constant: -12),
-            textStack.topAnchor.constraint(equalTo: richImageView.bottomAnchor, constant: 12),
+            textStackBelowImageConstraint,
             textStack.trailingAnchor.constraint(lessThanOrEqualTo: view.trailingAnchor, constant: -16)
         ]
 
@@ -293,12 +364,59 @@ open class PushNotificationContentViewController: UIViewController, UNNotificati
     private func showRichImage(in notification: UNNotification) {
         guard let image = attachedImage(in: notification, identifier: "rich_image"),
               image.size.width > 0 else { return }
+        showImage(image, aspect: image.size.height / image.size.width)
+    }
+
+    // Shows `image` in the rich-image slot at `aspect` (height / width), capped at
+    // maxRichImageHeight.
+    private func showImage(_ image: UIImage, aspect: CGFloat) {
         richImageView.image = image
         richImageView.isHidden = false
         let cardWidth = view.bounds.width > 0 ? view.bounds.width : 320
         let width = cardWidth - 2 * Self.richImageInset
         richImageTopConstraint.constant = Self.richImageInset
-        richImageHeightConstraint.constant = min(width * image.size.height / image.size.width, Self.maxRichImageHeight)
+        richImageHeightConstraint.constant = min(width * aspect, Self.maxRichImageHeight)
+    }
+
+    // Live HH:MM:SS countdown under the body, updated every second while the expanded view is
+    // open. Stops at 00:00:00.
+    private func startCountdown(to endDate: Date, color: UIColor) {
+        timerLabel.textColor = color
+        timerLabel.isHidden = false
+        let update: () -> Bool = { [weak self] in
+            let remaining = max(0, Int(endDate.timeIntervalSinceNow.rounded(.up)))
+            self?.timerLabel.text = String(format: "%02d:%02d:%02d", remaining / 3600, (remaining % 3600) / 60, remaining % 60)
+            return remaining > 0
+        }
+        guard update() else { return }
+        let timer = Timer(timeInterval: 1, repeats: true) { timer in
+            if !update() { timer.invalidate() }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        countdownTimer = timer
+    }
+
+    // The slides in the rich-image slot at 2:1, cross-fading to the next every slideInterval,
+    // with a row of page dots between the image and the text.
+    private func startCarousel(_ slides: [UIImage]) {
+        slideImages = slides
+        slideIndex = 0
+        showImage(slides[0], aspect: Self.slideAspect)
+        pageControl.numberOfPages = slides.count
+        pageControl.currentPage = 0
+        pageControl.isHidden = false
+        NSLayoutConstraint.deactivate([textStackBelowImageConstraint])
+        NSLayoutConstraint.activate([textStackBelowDotsConstraint])
+        let timer = Timer(timeInterval: Self.slideInterval, repeats: true) { [weak self] _ in
+            guard let self, !self.slideImages.isEmpty else { return }
+            self.slideIndex = (self.slideIndex + 1) % self.slideImages.count
+            UIView.transition(with: self.richImageView, duration: 0.4, options: .transitionCrossDissolve) {
+                self.richImageView.image = self.slideImages[self.slideIndex]
+            }
+            self.pageControl.currentPage = self.slideIndex
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        carouselTimer = timer
     }
 
     private func attachedImage(in notification: UNNotification, identifier: String) -> UIImage? {

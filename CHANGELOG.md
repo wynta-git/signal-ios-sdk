@@ -2,6 +2,19 @@
 
 All notable changes to the Signal iOS SDK are documented here.
 
+## 1.8.10
+
+- New `countdown` push template: a live timer counting down to `timer_end_at` (epoch ms; falls
+  back to `timer_minutes` from receipt), in `timer_color`, under the title/body in the expanded
+  notification. The Notification Service Extension adds an "Ends at <time>" subtitle so the
+  collapsed banner shows the deadline. A push with no usable or already-passed end time shows
+  as `standard`. `countdown_bar` is drawn as `countdown` for now (no bar yet).
+- New `photo_carousel` push template: `slides` (2–5 image URLs) cross-fade every 3 seconds in
+  the expanded notification, with page dots below the image. If fewer than 2 slides download
+  it falls back to `standard` (a single slide is shown as the image).
+- All new fields are optional; missing or malformed values never crash. Other templates are
+  unchanged. Requires both extensions as described in INTEGRATION.md.
+
 ## 1.8.9
 
 - No functional changes — same code as 1.8.8, rebuilt and released from the main development
